@@ -620,7 +620,14 @@ A vanilla overwrite is a diff document of its own against a latest vanilla YMAP,
 after every resource's (see [How Diff Documents Compose](#how-diff-documents-compose)).
 Its path is the file's path in the vanilla archive, `{version}/ymap/{file_name}`, with
 `.diff.json` appended: `{version}` is the stage folder holding the latest file, the
-`origin.Vanilla.version` `--read` reports for it.
+`origin.Vanilla.version` `--read` reports for it. When the title update's patch of a DLC pack
+(`update/update.rpf/dlc_patch/{pack}/`) replaces the file, the latest file is the patch's,
+at `{version}/update_rpf/{build}/ymap/{file_name}` in the vanilla archive, but the overwrite
+is still written at `{version}/ymap/{file_name}.diff.json`, the version `--read` reports: it
+is matched and applied against the patch's file, the one the game loads and `--read`
+returns. `base` is that file's fingerprint (`source.sha256` and `source.size` of `--read`'s
+document), not the pack's own copy's. A directory such as `{version}/update_rpf/` in the
+overwrites is ignored with a warning.
 
 ```json
 {
@@ -649,7 +656,10 @@ Its path is the file's path in the vanilla archive, `{version}/ymap/{file_name}`
 - A vanilla YMAP with an overwrite is merged even when no resource replaces it.
 - An overwrite whose `{version}` is not the latest file's, as after a game update or with
   another `--gamebuild`, or whose `base` no longer matches the latest vanilla file, is not
-  applied and is listed in the pipeline's `ignored_overwrites`. Write it for the new version
+  applied and is listed in the pipeline's `ignored_overwrites`. Another `--gamebuild` may take
+  another version of the title update's patch of the pack, or none, under the same
+  `{version}`: `base` then no longer matches, and the overwrite is listed as
+  `vanilla_changed`. Write it for the new version
   after a vanilla update. Overwrites of several versions of a file can be kept side by side;
   only the latest version's applies.
 
@@ -805,15 +815,16 @@ or removed (`PipelineChanges`), and the [overwrite warnings](#overwrite-warnings
 - `ignored_overwrites` lists every overwrite that does
   not apply to the current files, on every run. An entry with `resource` is the resource
   overwrite `resources/{resource}/{file}.diff.json`; one without is the vanilla overwrite
-  `vanilla/{file}.diff.json`, `file` being its path in the vanilla archive such as
-  `0000-base/ymap/{file_name}`. Both names are lowercase; documents are matched
+  `vanilla/{file}.diff.json`, `file` being the path it names in the vanilla archive such as
+  `0000-base/ymap/{file_name}` (never an `update_rpf/{build}` path: see
+  [Vanilla Overwrite Documents](#vanilla-overwrite-documents)). Both names are lowercase; documents are matched
   case-insensitively. `reason` is one of:
 
   | `reason` | Meaning |
   |---|---|
   | `unsupported_format` | `file` is of a format overwrites do not support yet (only YMAPs are supported) |
   | `source_changed` | The source stream file differs from `target` |
-  | `vanilla_changed` | The latest vanilla file differs from `base` (the source, if any, is unchanged), or a vanilla overwrite names another version of the file than the latest |
+  | `vanilla_changed` | The latest vanilla file differs from `base` (the source, if any, is unchanged), or a vanilla overwrite names another version of the file than the latest. For a vanilla overwrite of a file the title update's patch of its pack replaces, the latest file is the patch's version for the game build: one whose `base` is the pack's own copy, or another build's patch, is reported here |
   | `missing_source` | The resource merges no stream file at `file`, for example after it was removed or excluded |
   | `missing_vanilla` | No latest vanilla file has the file name of `file` |
 - Deployment's counts are logged on stderr.

@@ -50,8 +50,8 @@ impl OverwriteWarnings {
 ///
 /// A resource overwrite is compared with its source YMAP and the baseline its diff is taken
 /// against: the latest vanilla file of that name, or the empty YMAP for an added YMAP. A vanilla
-/// overwrite applies to the latest vanilla file only when that file is the version it names, and
-/// is then compared with it.
+/// overwrite applies to the latest vanilla file only when that file is the version it names, or
+/// the title update's patch of that version, and is then compared with it.
 pub fn collect(
   inputs: &MergeInputs,
   overwrites: &Overwrites,
@@ -112,7 +112,9 @@ pub fn collect(
     let name = object.rsplit('/').next().unwrap_or(object);
     let reason = match latest.get(name) {
       // A newer version of the file replaced the one the overwrite names.
-      Some(vanilla) if !vanilla.object.eq_ignore_ascii_case(object) => {
+      Some(vanilla)
+        if crate::app::map::overwrite::vanilla_document_key(&vanilla.object) != *object =>
+      {
         Some(IgnoredOverwriteReason::VanillaChanged)
       }
       Some(vanilla) => (overwrite.base != OverwriteFingerprint::read(&vanilla.path)?)

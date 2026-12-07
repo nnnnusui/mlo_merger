@@ -6,9 +6,10 @@
 //! the source file and the diff document's baseline are those it was written against.
 //!
 //! `<overwrite>/vanilla/<version>/ymap/<file name>.diff.json` holds a [`VanillaOverwrite`]:
-//! differences from the vanilla YMAP at `<version>/ymap/<file name>` in the vanilla archive,
-//! merged after every resource's. It applies only while that file is the latest one of its name
-//! and the one it was written against.
+//! differences from the vanilla YMAP at `<version>/ymap/<file name>` in the vanilla archive, or
+//! from the title update's patch of it at `<version>/update_rpf/<patch>/ymap/<file name>`,
+//! merged after every resource's. It applies only while one of those files is the latest one of
+//! its name and the one it was written against.
 //!
 //! What these call for is derived into the overwrite cache (see [`crate::app::map::overwrite_cache`]).
 
@@ -25,6 +26,7 @@ use std::path::Path;
 
 use crate::core::format::diff_skip::skip_diffs;
 pub use vanilla::VanillaOverwrite;
+pub(crate) use vanilla::document_key as vanilla_document_key;
 
 /// The formats, by extension, whose stream files overwrites apply to.
 pub const SUPPORTED_FORMATS: &[&str] = &[".ymap", ".ybn"];
@@ -107,8 +109,9 @@ pub enum IgnoredOverwriteReason {
   /// No latest vanilla file has the overwrite's file name.
   MissingVanilla,
   /// The latest vanilla file differs from the one the overwrite was written against, or, for a
-  /// vanilla overwrite, is of another version than the one it names; reported only when the
-  /// source, if any, is unchanged.
+  /// vanilla overwrite, is of another version than the one it names (a version of the title
+  /// update's patch of a DLC pack counting as the pack's); reported only when the source, if
+  /// any, is unchanged.
   VanillaChanged,
 }
 
@@ -255,12 +258,14 @@ impl Overwrites {
   }
 
   /// The overwrite of the vanilla file at `object` in the vanilla archive, such as
-  /// `0000-base/ymap/map.ymap`, matched case-insensitively.
+  /// `0000-base/ymap/map.ymap`, matched case-insensitively. A file of a version of the title
+  /// update's patch of a DLC pack, such as `0012-mpheist/update_rpf/3751/ymap/map.ymap`, has the
+  /// overwrite of the pack's version, `0012-mpheist/ymap/map.ymap`.
   pub fn vanilla_file(
     &self,
     object: &str,
   ) -> Option<&VanillaOverwrite> {
-    self.vanilla.get(&object.replace('\\', "/").to_ascii_lowercase())
+    self.vanilla.get(&vanilla::document_key(object))
   }
 
   /// Every vanilla file's overwrite, keyed by its lowercase path in the vanilla archive.

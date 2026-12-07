@@ -14,7 +14,8 @@ const DOCUMENT_EXTENSION: &str = ".diff.json";
 
 /// Differences of one vanilla stream file, read from
 /// `vanilla/<version>/<file type>/<file name>.diff.json`, the file's path in the vanilla archive
-/// with `.diff.json` appended. It applies while that file is the latest one of its name.
+/// with `.diff.json` appended. It applies while that file, or the title update's patch of it
+/// (`<version>/update_rpf/<patch>/<file type>/<file name>`), is the latest one of its name.
 ///
 /// They are merged as one more source after every resource's, so the merge policy decides
 /// between them and the resources' changes to the same items.
@@ -56,6 +57,23 @@ impl VanillaOverwrite {
   }
 }
 
+/// The key of the overwrite document of the vanilla file at `object` in the vanilla archive: its
+/// lowercase path with `/` separators, without the `update_rpf/<patch>` directory of a version of
+/// the title update's patch of a DLC pack. `0012-mpheist/update_rpf/3751/ymap/map.ymap` and
+/// `0012-mpheist/ymap/map.ymap` are both `0012-mpheist/ymap/map.ymap`, as `--read` names the
+/// version of either `0012-mpheist`; which of them an overwrite was written against tells its
+/// `base`.
+pub(crate) fn document_key(object: &str) -> String {
+  let object = object.replace('\\', "/").to_ascii_lowercase();
+  let mut parts = object.splitn(4, '/');
+  match (parts.next(), parts.next(), parts.next(), parts.next()) {
+    (Some(stage), Some(crate::core::game_archive::stage::PATCH_DIRECTORY), Some(_), Some(rest)) => {
+      format!("{stage}/{rest}")
+    }
+    _ => object,
+  }
+}
+
 /// Reads the YMAP overwrites under `<directory>/vanilla`, keyed by the lowercase path in the
 /// vanilla archive of the file each was written against, such as `0000-base/ymap/map.ymap`.
 ///
@@ -75,7 +93,16 @@ pub(super) fn load(directory: &Path) -> Result<BTreeMap<String, VanillaOverwrite
     let version = utf8_name(&version_dir)?.to_ascii_lowercase();
     for entry in fs::read_dir(&version_dir)? {
       let path = entry?.path();
-      if path.file_name().is_none_or(|name| name != "ymap") {
+      if path
+        .file_name()
+        .is_some_and(|name| name == crate::core::game_archive::stage::PATCH_DIRECTORY)
+      {
+        tracing::warn!(
+          "Vanilla overwrites of the title update's patch of a DLC pack are read from {}; ignoring {}",
+          version_dir.join("ymap").display(),
+          path.display()
+        );
+      } else if path.file_name().is_none_or(|name| name != "ymap") {
         tracing::warn!("Only YMAP vanilla overwrites are supported; ignoring {}", path.display());
       }
     }

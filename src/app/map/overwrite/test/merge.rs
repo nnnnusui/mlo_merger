@@ -861,3 +861,202 @@ fn a_child_a_vanilla_overwrite_removes_is_counted_out_of_its_parent() {
   assert!(!output.join("ymap/parent.ymap").exists());
   fs::remove_dir_all(root).unwrap();
 }
+
+/// Writes a raw vanilla archive at `vanilla` of the stages `0000-base`, `0001-update` and
+/// `0002-mpheist`, the last shipping `map.ymap` as `pack`, with two versions of the title
+/// update's patch of it (`update/update.rpf/dlc_patch/mpheist/`) replacing it: `0002-mpheist/
+/// update_rpf/100` as `build_100`, for game build 100, and `0002-mpheist/update_rpf/installed`
+/// as `installed`, for the installed game.
+fn write_patched_vanilla(
+  vanilla: &Path,
+  pack: &[u8],
+  build_100: &[u8],
+  installed: &[u8],
+) {
+  use crate::core::game_archive::PatchVariant;
+  let sha256 = |bytes: &[u8]| hex::encode(Sha256::digest(bytes));
+  let change = |object: &str, bytes: &[u8], previous: Option<&[u8]>| {
+    fs::create_dir_all(vanilla.join(object).parent().unwrap()).unwrap();
+    fs::write(vanilla.join(object), bytes).unwrap();
+    BTreeMap::from([(
+      "map.ymap".to_string(),
+      FileChange {
+        previous_sha256: previous.map(sha256),
+        file: CachedFile {
+          sha256: sha256(bytes),
+          object: object.into(),
+          source: "dlc.rpf/map.ymap".into(),
+        },
+      },
+    )])
+  };
+  let stage = |id: &str, parent: Option<&str>| CacheVersion {
+    id: id.into(),
+    parent: parent.map(Into::into),
+    archives: vec![],
+    unchanged: 0,
+    changes: BTreeMap::new(),
+    file_kinds: Default::default(),
+    dlc: None,
+    patches: Vec::new(),
+  };
+  let patch = |name: &str, builds: Vec<u32>, bytes: &[u8]| PatchVariant {
+    id: format!("0002-mpheist/update_rpf/{name}"),
+    builds,
+    installed: name == "installed",
+    archives: vec![],
+    changes: change(&format!("0002-mpheist/update_rpf/{name}/ymap/map.ymap"), bytes, Some(pack)),
+    file_kinds: Default::default(),
+    unchanged: 0,
+    dlc: None,
+  };
+  write_json(
+    &vanilla.join("cache_info.json"),
+    &VanillaCacheManifest {
+      format_version: crate::core::game_archive::FORMAT_VERSION,
+      contents: crate::core::game_archive::ArchiveContent::ALL.into(),
+      game_dir: vanilla.with_file_name("game"),
+      title_updates: BTreeMap::from([(100, "override+update+update.rpf_100".into())]),
+      versions: vec![
+        stage("0000-base", None),
+        stage("0001-update", Some("0000-base")),
+        CacheVersion {
+          changes: change("0002-mpheist/ymap/map.ymap", pack, None),
+          patches: vec![patch("100", vec![100], build_100), patch("installed", vec![], installed)],
+          ..stage("0002-mpheist", Some("0001-update"))
+        },
+      ],
+    },
+  )
+  .unwrap();
+}
+
+#[test]
+fn vanilla_overwrites_of_a_patched_dlc_file_apply_to_the_patch() {
+  use crate::core::config::gamebuild::GameBuilds;
+  let (installed, catalog) = sample_bytes();
+  let vanilla_model = sample_ymap("parent_refs/vanilla_parent.ymap");
+  let variant = |offset: f32| {
+    let mut model = vanilla_model.clone();
+    model.entities[0].position.x += offset;
+    write_ymap(&model, &model.entities).unwrap()
+  };
+  let (pack, build_100) = (variant(1.0), variant(2.0));
+  let fingerprint = |bytes: &[u8]| OverwriteFingerprint {
+    sha256: hex::encode(Sha256::digest(bytes)),
+    size: bytes.len() as u64,
+  };
+
+  let root = std::env::temp_dir().join(format!("merge_patched_vanilla_{}", std::process::id()));
+  let _ = fs::remove_dir_all(&root);
+  let vanilla = root.join("vanilla");
+  let overwrite_dir = root.join("overwrite");
+  let output = root.join("merged");
+  // A resource that replaces no vanilla file.
+  fs::create_dir_all(root.join("source/empty/stream")).unwrap();
+  fs::write(root.join("source/empty/fxmanifest.lua"), []).unwrap();
+  write_patched_vanilla(&vanilla, &pack, &build_100, &installed);
+  // As `--read` reports it, the overwrite names the pack's version, `0002-mpheist`, and is
+  // written against the patch's file the game loads, setting a content flag.
+  let bit = (!vanilla_model.content_flags).trailing_zeros();
+  let flags = vanilla_model.content_flags | (1 << bit);
+  let write_overwrite = |path: &str, base: OverwriteFingerprint| {
+    let overwrite = VanillaOverwrite {
+      schema_version: VanillaOverwrite::SCHEMA_VERSION,
+      base,
+      diffs: serde_json::from_value(serde_json::json!({ "content_flags": flags })).unwrap(),
+    };
+    let path = overwrite_dir.join("vanilla").join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    write_json(&path, &overwrite).unwrap();
+  };
+  let at_pack = "0002-mpheist/ymap/map.ymap.diff.json";
+  let merge = Merge {
+    source_dir: root.join("source"),
+    vanilla_cache_dir: root.join("vanilla-cache"),
+    source_cache_dir: root.join("source-cache"),
+    output_dir: output.clone(),
+    overwrite_dir: Some(overwrite_dir.clone()),
+    overwrite_cache_dir: root.join("overwrite-cache"),
+    force: false,
+  };
+  let merged = || {
+    ymap_to_model(&fs::read(output.join("ymap/map.ymap")).unwrap(), &catalog.hash_names).unwrap()
+  };
+  let vanilla_changed = vec![IgnoredOverwrite {
+    resource: None,
+    file: "0002-mpheist/ymap/map.ymap".into(),
+    reason: IgnoredOverwriteReason::VanillaChanged,
+  }];
+
+  // Against the installed game's patch, the latest file without a game build, it applies.
+  write_overwrite(at_pack, fingerprint(&installed));
+  let summary = merge.run_after_caches(&vanilla).unwrap();
+  assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+  let result = merged();
+  assert_eq!(result.content_flags, flags);
+  assert_eq!(result.entities[0].position.x, vanilla_model.entities[0].position.x);
+
+  // Against the pack's own copy, which the patch replaces, or another build's patch, it does not.
+  for base in [&pack, &build_100] {
+    write_overwrite(at_pack, fingerprint(base));
+    assert_eq!(
+      merge.run_after_caches(&vanilla).unwrap().warnings.ignored_overwrites,
+      vanilla_changed
+    );
+  }
+
+  // One written at the patch's own path in the vanilla archive is not read.
+  fs::remove_file(overwrite_dir.join("vanilla").join(at_pack)).unwrap();
+  write_overwrite(
+    "0002-mpheist/update_rpf/installed/ymap/map.ymap.diff.json",
+    fingerprint(&installed),
+  );
+  assert!(Overwrites::load(&overwrite_dir).unwrap().vanilla_files().is_empty());
+  fs::remove_dir_all(overwrite_dir.join("vanilla/0002-mpheist/update_rpf")).unwrap();
+
+  // Game build 100 loads its own patch: the installed game's no longer matches `base`, and the
+  // build's own does.
+  let gamebuild =
+    GameBuilds::parse("[gamebuild]\n100 = [\"mpheist\"]").unwrap().resolve("100").unwrap();
+  let run_for_build_100 = || {
+    crate::app::map::vanilla_cache::BuildVanillaCache {
+      vanilla_dir: vanilla.clone(),
+      output_dir: merge.vanilla_cache_dir.clone(),
+      gamebuild: Some(gamebuild.clone()),
+      force: false,
+    }
+    .run()
+    .unwrap();
+    crate::app::map::source_cache::BuildSourceCache {
+      source_dir: merge.source_dir.clone(),
+      output_dir: merge.source_cache_dir.clone(),
+      vanilla_dir: vanilla.clone(),
+      vanilla_cache_dir: merge.vanilla_cache_dir.clone(),
+      resource: None,
+      exclusions: None,
+      force: false,
+    }
+    .run()
+    .unwrap();
+    crate::app::map::overwrite_cache::BuildOverwriteCache {
+      source_dir: merge.source_dir.clone(),
+      source_cache_dir: merge.source_cache_dir.clone(),
+      vanilla_cache_dir: merge.vanilla_cache_dir.clone(),
+      overwrite_dir: merge.overwrite_dir.clone(),
+      output_dir: merge.overwrite_cache_dir.clone(),
+    }
+    .run()
+    .unwrap();
+    merge.run().unwrap()
+  };
+  write_overwrite(at_pack, fingerprint(&installed));
+  assert_eq!(run_for_build_100().warnings.ignored_overwrites, vanilla_changed);
+  write_overwrite(at_pack, fingerprint(&build_100));
+  let summary = run_for_build_100();
+  assert!(summary.warnings.is_empty(), "{:?}", summary.warnings);
+  let result = merged();
+  assert_eq!(result.content_flags, flags);
+  assert_eq!(result.entities[0].position.x, vanilla_model.entities[0].position.x + 2.0);
+  fs::remove_dir_all(root).unwrap();
+}

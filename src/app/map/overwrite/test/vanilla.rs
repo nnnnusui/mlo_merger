@@ -43,3 +43,15 @@ fn vanilla_overwrites_are_read_by_their_path_in_the_vanilla_archive() {
   assert!(Overwrites::load(&root).is_err());
   fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_patch_of_a_dlc_pack_has_the_overwrite_of_the_pack() {
+  let key = super::super::vanilla::document_key;
+  assert_eq!(key("0000-base/ymap/Map.ymap"), "0000-base/ymap/map.ymap");
+  assert_eq!(key("0012-mpheist/ymap/map.ymap"), "0012-mpheist/ymap/map.ymap");
+  assert_eq!(key("0012-mpheist/update_rpf/3751/ymap/map.ymap"), "0012-mpheist/ymap/map.ymap");
+  assert_eq!(
+    key("0012-mpheist\\update_rpf\\installed\\ymap\\Map.ymap"),
+    "0012-mpheist/ymap/map.ymap"
+  );
+}

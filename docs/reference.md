@@ -602,7 +602,11 @@ another format is reported as `unsupported_format` and not applied.
   its format.
 - `vanilla/{version}/ymap/{fileName}.diff.json` (`VanillaOverwrite`) holds differences
   written directly against the latest vanilla YMAP at `{version}/ymap/{fileName}` in the
-  vanilla archive, and applies only while that version is the latest. They are merged as one more source
+  vanilla archive, or at `{version}/update_rpf/{build}/ymap/{fileName}` when the title
+  update's patch of the DLC pack `{version}` replaces it (see [Game Builds](#game-builds)), and
+  applies only while one of them is the latest. The path names the pack's stage either way;
+  `base` tells which file it was written against, and one written against the pack's own copy
+  does not apply while the patch's is the latest. They are merged as one more source
   after every resource's, under the same merge policy, and also into vanilla YMAPs no
   resource replaces. Unlike resources' changes, their name, flags, extents, block,
   distant LOD light count and physics dictionary changes apply (see
